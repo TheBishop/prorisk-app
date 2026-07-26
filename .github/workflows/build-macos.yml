@@ -1,0 +1,88 @@
+name: Build ProRisk for macOS
+
+# Builds ProRisk.app on BOTH Intel and Apple Silicon runners and attaches the
+# two zips to a GitHub release — no Mac needed on your side, nothing for users
+# to install. Runs when you push a version tag (e.g. v1.0.2), or on demand from
+# the Actions tab.
+
+on:
+  push:
+    tags:
+      - "v*"            # e.g. git tag v1.0.2 && git push origin v1.0.2
+  workflow_dispatch:    # or click "Run workflow" in the Actions tab
+
+permissions:
+  contents: write       # needed to upload the built apps to a release
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false   # if one arch fails, still finish the other
+      matrix:
+        include:
+          - runner: macos-13     # Intel (x86_64)
+            arch:   intel
+          - runner: macos-14     # Apple Silicon (arm64)
+            arch:   apple-silicon
+    runs-on: ${{ matrix.runner }}
+    name: Build (${{ matrix.arch }})
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller
+          pip install numpy scipy pandas statsmodels reportlab openpyxl matplotlib requests
+
+      - name: Build the icon (.icns)
+        run: |
+          if [ -f icon_256px_preview.png ]; then
+            rm -rf ProRisk.iconset && mkdir -p ProRisk.iconset
+            sips -z 16 16   icon_256px_preview.png --out ProRisk.iconset/icon_16x16.png
+            sips -z 32 32   icon_256px_preview.png --out ProRisk.iconset/icon_16x16@2x.png
+            sips -z 32 32   icon_256px_preview.png --out ProRisk.iconset/icon_32x32.png
+            sips -z 64 64   icon_256px_preview.png --out ProRisk.iconset/icon_32x32@2x.png
+            sips -z 128 128 icon_256px_preview.png --out ProRisk.iconset/icon_128x128.png
+            sips -z 256 256 icon_256px_preview.png --out ProRisk.iconset/icon_128x128@2x.png
+            sips -z 256 256 icon_256px_preview.png --out ProRisk.iconset/icon_256x256.png
+            iconutil -c icns ProRisk.iconset -o icon.icns || touch icon.icns
+            rm -rf ProRisk.iconset
+          else
+            touch icon.icns
+          fi
+
+      - name: Build ProRisk.app
+        run: |
+          pyinstaller ProRisk_mac.spec --clean --noconfirm
+
+      - name: Verify the app was built and check its architecture
+        run: |
+          test -d dist/ProRisk.app || { echo "BUILD FAILED: no app produced"; exit 1; }
+          echo "Architecture of the built binary:"
+          file dist/ProRisk.app/Contents/MacOS/ProRisk
+
+      - name: Zip the app
+        run: |
+          cd dist
+          # ditto preserves macOS bundle structure better than plain zip
+          ditto -c -k --keepParent ProRisk.app "ProRisk-mac-${{ matrix.arch }}.zip"
+
+      - name: Upload as a workflow artifact (download from the Actions run)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProRisk-mac-${{ matrix.arch }}
+          path: dist/ProRisk-mac-${{ matrix.arch }}.zip
+
+      - name: Attach to the release (only when triggered by a tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/ProRisk-mac-${{ matrix.arch }}.zip
